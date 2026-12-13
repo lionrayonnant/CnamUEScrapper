@@ -1,0 +1,55 @@
+name: Mise à jour du catalogue
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"   # le 1er de chaque mois à 3 h UTC
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests
+
+  scrape:
+    needs: tests
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python cnam_scraper.py --out data --no-cache
+      - name: Contrôle de cohérence
+        run: |
+          python - <<'PY'
+          import json
+          ues = json.load(open("data/ues.json"))["ues"]
+          diplomes = json.load(open("data/diplomes.json"))["diplomes"]
+          print(f"{len(ues)} UE, {len(diplomes)} diplômes")
+          assert len(ues) > 800, "trop peu d'UE : le site a probablement changé"
+          assert len(diplomes) > 100, "trop peu de diplômes : le site a probablement changé"
+          PY
+      - name: Commit des données
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898733+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          # Ignore les fichiers dont seule la date de génération change.
+          if ! git diff --cached -U0 -- data/ | grep -E '^[+-] ' | grep -vq '"generatedAt"'; then
+            echo "Catalogue inchangé"; exit 0
+          fi
+          git commit -m "Catalogue Cnam du $(date -u +%Y-%m-%d)"
+          git push
