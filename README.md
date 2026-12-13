@@ -8,7 +8,7 @@ Les données sont utilisées par [BetterCnam](https://github.com/lionrayonnant/B
 
 | Fichier | Contenu |
 |---|---|
-| `ues.json` | `{generatedAt, source, ues: {CODE: {...}}}` : intitulé, ECTS, durée, département, thématiques, prérequis (texte + codes d'UE cités), objectifs, compétences, diplômes contenant l'UE, URL |
+| `ues.json` | `{generatedAt, source, ues: {CODE: {...}}}` : intitulé, ECTS, durée, département, thématiques, prérequis (texte + codes d'UE cités), objectifs, compétences, diplômes contenant l'UE, **ouvertures** (`offres` : centre, période `S1`/`S2`/`S1S2`/`annuel`, modalités), URL |
 | `diplomes.json` | `{generatedAt, source, diplomes: {CODE: {...}}}` : intitulé, type, ECTS, niveaux d'entrée/sortie, programme structuré |
 | `ue_results.json` | Ancien format `{CODE: intitulé}`, conservé pour compatibilité |
 
@@ -25,6 +25,8 @@ annees[]            ex. L1, L2, L3 (ou « Programme » s'il n'y a pas d'années)
         ues[]       codes d'UE
         sousGroupes[]  pour un choix composé, ex. « 3 domaines parmi 5 »
 ```
+
+Les ouvertures (`offres`) proviennent des programmes des diplômes : une UE qui n'apparaît dans aucun diplôme n'en a pas.
 
 Les UE citées dans un programme mais absentes du moteur de recherche sont ajoutées avec `"incomplet": true`.
 

@@ -35,6 +35,10 @@ log = logging.getLogger("cnam")
 
 # --------------------------------------------------------------------------- HTTP
 
+class ErreurReseau(RuntimeError):
+    pass
+
+
 @dataclass
 class Client:
     cache_dir: Path | None = Path(".cache")
@@ -78,7 +82,7 @@ class Client:
             except requests.RequestException as e:
                 log.warning("Échec %s (%d/%d) : %s", url, tentative, self.max_retries, e)
                 time.sleep(self.delay * 2 * tentative)
-        raise RuntimeError(f"Impossible de récupérer {url}")
+        raise ErreurReseau(f"Impossible de récupérer {url}")
 
 
 # --------------------------------------------------------------------------- utilitaires
@@ -241,6 +245,43 @@ def parse_ue(html: str, url: str) -> dict | None:
 
 # --------------------------------------------------------------------------- fiche diplôme
 
+PERIODES = {
+    "1er semestre": "S1",
+    "2nd semestre": "S2",
+    "1er et 2nd semestre": "S1S2",
+    "annuel": "annuel",
+}
+
+
+def parse_offres(ue: Tag) -> list[dict]:
+    """Ouvertures de l'UE : centre, période (S1, S2, S1S2 = chaque semestre, annuel) et modalités."""
+    offres = []
+    for li in ue.select("ul.cra > li"):
+        centre = texte(li.find("strong"))
+        for m in li.select("ul.modalites > li"):
+            periode_brute, _, modalites = texte(m).partition(":")
+            periode = PERIODES.get(periode_brute.strip().lower())
+            if not centre or not periode:
+                continue
+            offres.append({
+                "centre": centre,
+                "periode": periode,
+                "modalites": [x.strip() for x in modalites.split(",") if x.strip()],
+            })
+    return offres
+
+
+def fusionner_offres(*listes: list[dict]) -> list[dict]:
+    vues: dict[tuple[str, str], dict] = {}
+    for offre in (o for liste in listes for o in liste):
+        cle = (offre["centre"], offre["periode"])
+        if cle in vues:
+            vues[cle]["modalites"] = sorted(set(vues[cle]["modalites"]) | set(offre["modalites"]))
+        else:
+            vues[cle] = {**offre, "modalites": sorted(set(offre["modalites"]))}
+    return sorted(vues.values(), key=lambda o: (o["centre"], o["periode"]))
+
+
 def _ues_suite(suite: Tag) -> list[dict]:
     ues = []
     for ue in suite.select("div.ue"):
@@ -251,6 +292,7 @@ def _ues_suite(suite: Tag) -> list[dict]:
             "code": code,
             "nom": texte(ue.select_one(".titre")),
             "ects": entier(texte(ue.select_one(".credits"))),
+            "offres": parse_offres(ue),
         })
     return ues
 
@@ -316,7 +358,8 @@ def parse_programme(schema: Tag) -> tuple[list[dict], dict[str, dict]]:
                 for suite in alt.find_all("div", class_="suite", recursive=False):
                     p = _parse_suite(suite)
                     for u in p["ues"]:
-                        ues_vues.setdefault(u["code"], {"nom": u["nom"], "ects": u["ects"]})
+                        vue = ues_vues.setdefault(u["code"], {"nom": u["nom"], "ects": u["ects"], "offres": []})
+                        vue["offres"] = fusionner_offres(vue["offres"], u["offres"])
                     if p["groupe"]["type"] == "libelle":
                         libelle = p["groupe"]["libelle"]
                     else:
@@ -360,8 +403,21 @@ def scraper(client: Client, limite_ues: int | None, limite_diplomes: int | None)
 
     urls = lister_ues(client, limite_ues)
     log.info("%d fiches UE à analyser", len(urls))
+    echecs: list[str] = []
+
+    def lire(url: str) -> tuple[str, str] | None:
+        try:
+            return client.get(url)
+        except ErreurReseau as e:
+            log.error("%s : page ignorée", e)
+            echecs.append(url)
+            return None
+
     for i, url in enumerate(urls, 1):
-        url_finale, html = client.get(url)
+        page = lire(url)
+        if not page:
+            continue
+        url_finale, html = page
         ue = parse_ue(html, url_finale)
         if not ue:
             log.warning("Fiche UE illisible : %s", url)
@@ -376,7 +432,10 @@ def scraper(client: Client, limite_ues: int | None, limite_diplomes: int | None)
     cibles = list(urls_diplomes)[:limite_diplomes] if limite_diplomes else list(urls_diplomes)
     log.info("%d fiches diplôme à analyser", len(cibles))
     for i, url in enumerate(cibles, 1):
-        url_finale, html = client.get(url)
+        page = lire(url)
+        if not page:
+            continue
+        url_finale, html = page
         diplome, ues_programme = parse_diplome(html, url_finale)
         if not diplome:
             log.warning("Fiche diplôme illisible : %s", url)
@@ -389,8 +448,15 @@ def scraper(client: Client, limite_ues: int | None, limite_diplomes: int | None)
                              "url": UE_PERMALINK.format(code=code)}
             elif ues[code].get("ects") is None:
                 ues[code]["ects"] = info["ects"]
+            ues[code]["offres"] = fusionner_offres(ues[code].get("offres", []), info["offres"])
         if i % 50 == 0:
             log.info("Diplôme %d/%d", i, len(cibles))
+
+    total = len(urls) + len(cibles)
+    if echecs:
+        log.warning("%d page(s) inaccessible(s) sur %d", len(echecs), total)
+    if total and len(echecs) / total > 0.05:
+        raise ErreurReseau(f"Trop de pages inaccessibles ({len(echecs)}/{total}) : données non écrites")
 
     # Diplômes de chaque UE : on ne garde que les codes pour alléger.
     for ue in ues.values():

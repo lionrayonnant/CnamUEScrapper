@@ -77,3 +77,21 @@ def test_diplome_sans_annees():
 def test_page_vide():
     assert c.parse_ue("<html><body>Expired</body></html>", "u") is None
     assert c.parse_diplome("<html></html>", "u") == (None, {})
+
+
+def test_offres_par_centre_et_semestre():
+    d, ues = c.parse_diplome(lire("diplome_licence_info"), "u")
+    offres = ues["NFA031"]["offres"]
+    assert offres, "les ouvertures de NFA031 doivent être extraites"
+    assert {o["periode"] for o in offres} <= {"S1", "S2", "S1S2", "annuel"}
+    paris = [o for o in offres if o["centre"] == "Paris"]
+    assert paris and all(o["modalites"] for o in paris)
+
+
+def test_fusion_offres():
+    a = [{"centre": "Paris", "periode": "S1", "modalites": ["FOAD"]}]
+    b = [{"centre": "Paris", "periode": "S1", "modalites": ["Présentiel"]}, {"centre": "Liban", "periode": "S2", "modalites": []}]
+    assert c.fusionner_offres(a, b) == [
+        {"centre": "Liban", "periode": "S2", "modalites": []},
+        {"centre": "Paris", "periode": "S1", "modalites": ["FOAD", "Présentiel"]},
+    ]
