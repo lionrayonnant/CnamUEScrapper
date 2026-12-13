@@ -114,3 +114,56 @@ def test_prerequis_non_contraignants_ignores():
 
 def test_prerequis_ignore_le_code_de_l_ue():
     assert c.extraire_prerequis("NFA032 nécessite NFA031.", "NFA032") == [["NFA031"]]
+
+
+# --------------------------------------------------------------------------- orchestration
+
+def _page_ue(code: str, parcours: list[str]) -> str:
+    liens = "".join(f'<li><a href="{u}">Diplôme {u}</a></li>' for u in parcours)
+    return (f"<main><p>Code Cnam : {code}</p><h1>UE {code}</h1>"
+            f"<h3>Parcours</h3><ul>{liens}</ul></main>")
+
+
+def _page_diplome(code: str, ues: list[str]) -> str:
+    blocs = "".join(f'<div class="ue"><span class="code">{c}</span><span class="titre">Intitulé {c}</span>'
+                    f'<span class="credits">6 ECTS</span></div>' for c in ues)
+    return (f'<main><p>Code Cnam : {code}</p><h1>Diplôme {code}</h1><div class="schema"><div class="segment">'
+            f'<div class="alternative"><div class="suite">{blocs}</div></div></div></div></main>')
+
+
+def _recherche(urls: list[str]) -> str:
+    return "".join(f'<a class="media__link" href="{u}">x</a>' for u in urls) + "<p>page 1 sur 1</p>"
+
+
+class FauxClient:
+    def __init__(self, pages: dict[str, str]):
+        self.pages = pages
+        self.requetes = 0
+
+    def get(self, url: str) -> tuple[str, str]:
+        if url.startswith(c.SEARCH_URL):
+            cle = "recherche_ue" if "nature=UE" in url else "recherche_tout"
+            return url, self.pages[cle] if "page=1" in url else ""
+        return url, self.pages.get(url, "")
+
+
+def test_scraper_point_fixe_diplomes_et_permaliens():
+    perma = c.UE_PERMALINK.format
+    client = FauxClient({
+        "recherche_ue": _recherche(["u/AAA001"]),
+        "recherche_tout": _recherche(["u/AAA001", "d/seul", "u/DDD004"]),
+        "u/AAA001": _page_ue("AAA001", ["d/un"]),
+        "u/DDD004": _page_ue("DDD004", []),
+        "d/un": _page_diplome("XX00001A", ["AAA001", "BBB002"]),
+        "d/seul": _page_diplome("ZZ00003A", ["EEE005"]),
+        perma(code="BBB002"): _page_ue("BBB002", ["d/trois"]),  # absente de la recherche
+        "d/trois": _page_diplome("YY00002A", ["CCC003"]),  # CCC003 : aucun permalien
+        perma(code="EEE005"): _page_ue("EEE005", []),
+    })
+    ues, diplomes = c.scraper(client, None, None)
+    assert set(diplomes) == {"XX00001A", "YY00002A", "ZZ00003A"}
+    assert set(ues) == {"AAA001", "BBB002", "CCC003", "DDD004", "EEE005"}
+    assert not ues["BBB002"].get("incomplet") and ues["BBB002"]["diplomes"] == ["XX00001A"]
+    assert ues["CCC003"]["incomplet"] and ues["CCC003"]["diplomes"] == ["YY00002A"]
+    assert ues["EEE005"]["diplomes"] == ["ZZ00003A"]
+    assert ues["DDD004"]["diplomes"] == []

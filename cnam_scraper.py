@@ -227,21 +227,28 @@ def parse_page_recherche(html: str) -> tuple[list[str], int]:
     return list(dict.fromkeys(urls)), total
 
 
-def lister_ues(client: Client, limite: int | None = None) -> list[str]:
+def lister_formations(client: Client, nature: str | None = "UE", limite: int | None = None) -> list[str]:
+    """URLs des fiches du moteur de recherche ; nature=None : toutes les formations (diplômes, certificats, UE…)."""
     urls: list[str] = []
     page, total = 1, 1
     while page <= total:
-        params = {"l": "fr", "beanKey": "recherche-accueil-formation", "nature": "UE", "s": "LABEL_ASC", "page": page}
+        params = {"l": "fr", "beanKey": "recherche-accueil-formation", "s": "LABEL_ASC", "page": page}
+        if nature:
+            params["nature"] = nature
         _, html = client.get(f"{SEARCH_URL}?{urlencode(params)}")
         trouvees, total = parse_page_recherche(html)
         if not trouvees:
             break
         urls.extend(u for u in trouvees if u not in urls)
-        log.info("Recherche page %d/%d : %d fiches", page, total, len(urls))
+        log.info("Recherche %s page %d/%d : %d fiches", nature or "toutes formations", page, total, len(urls))
         if limite and len(urls) >= limite:
             return urls[:limite]
         page += 1
     return urls
+
+
+def lister_ues(client: Client, limite: int | None = None) -> list[str]:
+    return lister_formations(client, "UE", limite)
 
 
 # --------------------------------------------------------------------------- fiche UE
@@ -433,15 +440,33 @@ def parse_diplome(html: str, url: str) -> tuple[dict | None, dict[str, dict]]:
 
 # --------------------------------------------------------------------------- orchestration
 
-def scraper(client: Client, limite_ues: int | None, limite_diplomes: int | None) -> tuple[dict, dict]:
-    ues: dict[str, dict] = {}
-    urls_diplomes: dict[str, str] = {}
+def est_code_ue(code: str) -> bool:
+    """Les UE ont un code à 6 caractères (NFA031, UTC505, US331H…), les diplômes 7 ou plus (LG02501A)."""
+    return len(code) == 6
 
-    urls = lister_ues(client, limite_ues)
-    log.info("%d fiches UE à analyser", len(urls))
+
+def scraper(client: Client, limite_ues: int | None, limite_diplomes: int | None) -> tuple[dict, dict]:
+    """Parcourt le catalogue jusqu'à un point fixe.
+
+    1. fiches UE du moteur de recherche (une partie seulement des UE y figure) ;
+    2. autres formations du moteur (diplômes, certificats) ;
+    3. programmes des diplômes, qui citent de nouvelles UE ;
+    4. fiches de ces UE via leur permalien /cnam/formation/CODE/0, qui citent à leur tour des diplômes…
+    """
+    ues: dict[str, dict] = {}
+    diplomes: dict[str, dict] = {}
+    ues_programmes: dict[str, dict] = {}  # UE vues dans un programme : {nom, ects, offres}
+    diplomes_a_lire: dict[str, None] = {}  # ensemble ordonné d'URL
+    urls_lues: set[str] = set()
+    permaliens_tentes: set[str] = set()
     echecs: list[str] = []
+    total_pages = 0
+    echantillon = bool(limite_ues or limite_diplomes)
 
     def lire(url: str) -> tuple[str, str] | None:
+        nonlocal total_pages
+        urls_lues.add(url)
+        total_pages += 1
         try:
             return client.get(url)
         except ErreurReseau as e:
@@ -449,58 +474,106 @@ def scraper(client: Client, limite_ues: int | None, limite_diplomes: int | None)
             echecs.append(url)
             return None
 
-    for i, url in enumerate(urls, 1):
-        page = lire(url)
-        if not page:
-            continue
-        url_finale, html = page
-        ue = parse_ue(html, url_finale)
-        if not ue:
-            log.warning("Fiche UE illisible : %s", url)
-            continue
+    def ajouter_ue(ue: dict) -> None:
         ues[ue["code"]] = ue
         for p in ue["parcours"]:
-            urls_diplomes.setdefault(p["url"], p["intitule"])
-        if i % 50 == 0:
-            log.info("UE %d/%d (%d requêtes réseau)", i, len(urls), client.requetes)
+            if p["url"] not in urls_lues:
+                diplomes_a_lire.setdefault(p["url"])
 
-    diplomes: dict[str, dict] = {}
-    cibles = list(urls_diplomes)[:limite_diplomes] if limite_diplomes else list(urls_diplomes)
-    log.info("%d fiches diplôme à analyser", len(cibles))
-    for i, url in enumerate(cibles, 1):
+    # 1. UE du moteur de recherche
+    urls_ues = lister_ues(client, limite_ues)
+    log.info("%d fiches UE à analyser", len(urls_ues))
+    for i, url in enumerate(urls_ues, 1):
         page = lire(url)
         if not page:
             continue
-        url_finale, html = page
-        diplome, ues_programme = parse_diplome(html, url_finale)
-        if not diplome:
-            log.warning("Fiche diplôme illisible : %s", url)
-            continue
-        diplomes[diplome["code"]] = diplome
-        # UE citées dans un programme mais absentes du moteur de recherche : on garde le minimum.
-        for code, info in ues_programme.items():
-            if code not in ues:
-                ues[code] = {"code": code, "nom": info["nom"], "ects": info["ects"], "incomplet": True,
-                             "url": UE_PERMALINK.format(code=code)}
-            elif ues[code].get("ects") is None:
-                ues[code]["ects"] = info["ects"]
-            ues[code]["offres"] = fusionner_offres(ues[code].get("offres", []), info["offres"])
+        ue = parse_ue(page[1], page[0])
+        if ue:
+            ajouter_ue(ue)
+        else:
+            log.warning("Fiche UE illisible : %s", url)
         if i % 50 == 0:
-            log.info("Diplôme %d/%d", i, len(cibles))
+            log.info("UE %d/%d (%d requêtes réseau)", i, len(urls_ues), client.requetes)
 
-    total = len(urls) + len(cibles)
+    # 2. Autres formations du moteur : diplômes sans UE référencée par la recherche
+    if not echantillon:
+        for url in lister_formations(client, None):
+            if url not in urls_lues:
+                diplomes_a_lire.setdefault(url)
+
+    # 3 et 4. Point fixe diplômes ↔ UE
+    diplomes_lus = 0
+    while True:
+        cibles = [u for u in diplomes_a_lire if u not in urls_lues]
+        if limite_diplomes:
+            cibles = cibles[:max(0, limite_diplomes - diplomes_lus)]
+        log.info("%d fiches formation à analyser", len(cibles))
+        for i, url in enumerate(cibles, 1):
+            diplomes_lus += 1
+            page = lire(url)
+            if not page:
+                continue
+            url_finale, html = page
+            diplome, ues_programme = parse_diplome(html, url_finale)
+            if not diplome:
+                log.warning("Fiche formation illisible : %s", url)
+                continue
+            if not diplome["annees"] and est_code_ue(diplome["code"]):
+                # Fiche d'UE trouvée par la recherche générale
+                ue = parse_ue(html, url_finale)
+                if ue and ue["code"] not in ues:
+                    ajouter_ue(ue)
+                continue
+            diplomes[diplome["code"]] = diplome
+            for code, info in ues_programme.items():
+                vue = ues_programmes.setdefault(code, {"nom": info["nom"], "ects": info["ects"], "offres": []})
+                vue["offres"] = fusionner_offres(vue["offres"], info["offres"])
+            if i % 50 == 0:
+                log.info("Formation %d/%d", i, len(cibles))
+
+        # UE citées dans un programme sans fiche connue : on tente leur permalien.
+        manquantes = [c for c in ues_programmes if c not in ues and c not in permaliens_tentes]
+        if echantillon:
+            manquantes = []
+        log.info("%d UE sans fiche : essai des permaliens", len(manquantes))
+        for i, code in enumerate(manquantes, 1):
+            permaliens_tentes.add(code)
+            page = lire(UE_PERMALINK.format(code=code))
+            if page and page[1]:
+                ue = parse_ue(page[1], page[0])
+                if ue and ue["code"] == code:
+                    ajouter_ue(ue)
+            if i % 100 == 0:
+                log.info("Permalien %d/%d (%d fiches trouvées)", i, len(manquantes), sum(c in ues for c in manquantes[:i]))
+
+        if not any(u not in urls_lues for u in diplomes_a_lire) or (limite_diplomes and diplomes_lus >= limite_diplomes):
+            break
+
+    # UE des programmes : offres et ECTS ; celles sans fiche gardent le minimum.
+    for code, info in ues_programmes.items():
+        if code not in ues:
+            ues[code] = {"code": code, "nom": info["nom"], "ects": info["ects"], "incomplet": True,
+                         "url": UE_PERMALINK.format(code=code)}
+        elif ues[code].get("ects") is None:
+            ues[code]["ects"] = info["ects"]
+        ues[code]["offres"] = fusionner_offres(ues[code].get("offres", []), info["offres"])
+
     if echecs:
-        log.warning("%d page(s) inaccessible(s) sur %d", len(echecs), total)
-    if total and len(echecs) / total > 0.05:
-        raise ErreurReseau(f"Trop de pages inaccessibles ({len(echecs)}/{total}) : données non écrites")
+        log.warning("%d page(s) inaccessible(s) sur %d", len(echecs), total_pages)
+    if total_pages and len(echecs) / total_pages > 0.05:
+        raise ErreurReseau(f"Trop de pages inaccessibles ({len(echecs)}/{total_pages}) : données non écrites")
 
     # Diplômes de chaque UE : on ne garde que les codes pour alléger.
+    contenu: dict[str, set[str]] = {}
+    for code_d, d in diplomes.items():
+        for a in d["annees"]:
+            for seg in a["segments"]:
+                for alt in seg["alternatives"]:
+                    for g in alt["groupes"]:
+                        for c in [*g.get("ues", []), *(c for s in g.get("sousGroupes", []) for c in s["ues"])]:
+                            contenu.setdefault(c, set()).add(code_d)
     for ue in ues.values():
-        ue["diplomes"] = sorted(
-            code for code, d in diplomes.items()
-            if any(ue["code"] in g.get("ues", []) or any(ue["code"] in s["ues"] for s in g.get("sousGroupes", []))
-                   for a in d["annees"] for s_ in a["segments"] for alt in s_["alternatives"] for g in alt["groupes"])
-        )
+        ue["diplomes"] = sorted(contenu.get(ue["code"], ()))
         ue.pop("parcours", None)
     return ues, diplomes
 

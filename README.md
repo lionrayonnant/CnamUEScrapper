@@ -28,13 +28,20 @@ annees[]            ex. L1, L2, L3 (ou « Programme » s'il n'y a pas d'années)
 
 Les ouvertures (`offres`) proviennent des programmes des diplômes : une UE qui n'apparaît dans aucun diplôme n'en a pas.
 
-Les UE citées dans un programme mais absentes du moteur de recherche sont ajoutées avec `"incomplet": true`.
+Le moteur de recherche du Cnam ne liste qu'une partie des UE. Le scraper parcourt donc le catalogue jusqu'à un point fixe :
+
+1. fiches UE de la recherche (`nature=UE`) ;
+2. toutes les autres formations de la recherche (diplômes, certificats…) ;
+3. programmes des diplômes, qui citent d'autres UE ;
+4. fiches de ces UE via leur permalien `/cnam/formation/CODE/0`, dont les parcours mènent à d'autres diplômes, etc.
+
+Les UE citées dans un programme mais sans fiche accessible sont ajoutées avec `"incomplet": true`.
 
 ## Utilisation
 
 ```bash
 pip install -r requirements.txt
-python cnam_scraper.py                 # tout le catalogue, ~35 min (1 requête/s)
+python cnam_scraper.py                 # tout le catalogue, ~1 h 15 (1 requête/s)
 python cnam_scraper.py --limit-ues 10 --limit-diplomes 3   # échantillon
 python cnam_scraper.py --help
 ```
