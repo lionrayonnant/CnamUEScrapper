@@ -95,3 +95,22 @@ def test_fusion_offres():
         {"centre": "Liban", "periode": "S2", "modalites": []},
         {"centre": "Paris", "periode": "S1", "modalites": ["FOAD", "Présentiel"]},
     ]
+
+
+def test_prerequis_alternatives():
+    t = "Avoir déjà suivi NFA031 ou l'ancienne UE NFA001 ou avoir le niveau équivalent."
+    assert c.extraire_prerequis(t, "NFA032") == [["NFA031", "NFA001"]]
+
+
+def test_prerequis_cumules():
+    assert c.extraire_prerequis("Avoir validé NFA031 et MVA003.", "X") == [["NFA031"], ["MVA003"]]
+
+
+def test_prerequis_non_contraignants_ignores():
+    t = ("Pas de pré-requis nécessaire dans l'absolu, mais avoir obtenu une UE comme NFA009 peut aider. "
+         "UTC505 est un pré-requis de RSX101, RSX102 et RSX112. Ce cours est en partie mutualisable avec MVA005.")
+    assert c.extraire_prerequis(t, "UTC505") == []
+
+
+def test_prerequis_ignore_le_code_de_l_ue():
+    assert c.extraire_prerequis("NFA032 nécessite NFA031.", "NFA032") == [["NFA031"]]

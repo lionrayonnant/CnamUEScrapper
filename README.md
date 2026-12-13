@@ -8,7 +8,7 @@ Les données sont utilisées par [BetterCnam](https://github.com/lionrayonnant/B
 
 | Fichier | Contenu |
 |---|---|
-| `ues.json` | `{generatedAt, source, ues: {CODE: {...}}}` : intitulé, ECTS, durée, département, thématiques, prérequis (texte + codes d'UE cités), objectifs, compétences, diplômes contenant l'UE, **ouvertures** (`offres` : centre, période `S1`/`S2`/`S1S2`/`annuel`, modalités), URL |
+| `ues.json` | `{generatedAt, source, ues: {CODE: {...}}}` : intitulé, ECTS, durée, département, thématiques, prérequis (texte + `prerequisGroupes` : groupes d’E, CHACUN SATISFAIT PAR L’NE DE SES UE), objectifs, compétences, diplômes contenant l'UE, **ouvertures** (`offres` : centre, période `S1`/`S2`/`S1S2`/`annuel`, modalités), URL |
 | `diplomes.json` | `{generatedAt, source, diplomes: {CODE: {...}}}` : intitulé, type, ECTS, niveaux d'entrée/sortie, programme structuré |
 | `ue_results.json` | Ancien format `{CODE: intitulé}`, conservé pour compatibilité |
 

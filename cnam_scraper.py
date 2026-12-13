@@ -180,6 +180,42 @@ def duree_fiche(main: Tag) -> str:
     return ""
 
 
+# --------------------------------------------------------------------------- prérequis
+
+# Phrases qui citent une UE sans en faire une condition d'accès.
+NON_CONTRAIGNANT_RE = re.compile(
+    r"peut aider|peuvent aider|conseill|recommand|souhait|utile|facultati|pas de pr[ée]-?requis|aucun pr[ée]-?requis"
+    r"|mutualis|poursui|remplac|fait suite|suite logique|compl[ée]ment"
+    r"|(?:est|sont) (?:un |une |des |le |la |les )?(?:pr[ée]-?requis|pr[ée]alables?) (?:de|à|aux|pour|des)",
+    re.IGNORECASE,
+)
+
+
+def extraire_prerequis(texte: str, code: str) -> list[list[str]]:
+    """Groupes de prérequis cités dans le texte : chaque groupe est satisfait par l'une de ses UE.
+
+    Heuristique par phrase : une phrase non contraignante est ignorée ; des codes reliés par « ou »
+    forment un seul groupe (alternatives), sinon chaque code est un prérequis distinct.
+    """
+    groupes: list[list[str]] = []
+    for phrase in re.split(r"(?<=[.;!?])\s+|\n+", texte or ""):
+        codes = [c for c in dict.fromkeys(CODE_UE_STRICT_RE.findall(phrase)) if c != code]
+        if not codes or NON_CONTRAIGNANT_RE.search(phrase):
+            continue
+        if len(codes) > 1 and re.search(r"\bou\b", phrase, re.IGNORECASE):
+            groupes.append(codes)
+        else:
+            groupes.extend([c] for c in codes)
+    # Dédoublonnage en conservant l'ordre.
+    vus, resultat = set(), []
+    for g in groupes:
+        cle = tuple(sorted(g))
+        if cle not in vus:
+            vus.add(cle)
+            resultat.append(g)
+    return resultat
+
+
 # --------------------------------------------------------------------------- liste des UE
 
 def parse_page_recherche(html: str) -> tuple[list[str], int]:
@@ -235,7 +271,7 @@ def parse_ue(html: str, url: str) -> dict | None:
         "departement": info_libellee(main, "Département :"),
         "thematiques": thematiques(main),
         "prerequis": prerequis,
-        "prerequisUes": sorted(set(CODE_UE_STRICT_RE.findall(prerequis)) - {code}),
+        "prerequisGroupes": extraire_prerequis(prerequis, code),
         "objectifs": texte_section(main, "Objectifs"),
         "competences": [c.lstrip("-• ").strip() for c in competences if c.strip("-• ")],
         "parcours": parcours,
